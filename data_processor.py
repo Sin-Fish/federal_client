@@ -1,0 +1,97 @@
+"""
+联邦学习系统客户端数据处理模块
+负责本地数据的加载、预处理和特征提取
+"""
+import json
+import pickle
+import os
+from typing import Dict, List, Optional, Tuple, Any
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from collections import defaultdict
+
+import numpy as np
+from sklearn.cluster import KMeans, DBSCAN
+from sklearn.preprocessing import StandardScaler
+
+
+@dataclass
+class LocalDataInfo:
+    """本地数据信息"""
+    raw_data: List[Tuple[str, str, str]]  # (进程, 窗口, 操作)
+    state_path_strings: List[str]         # 进程-窗口 拼接
+    action_path_strings: List[str]        # 根据进程类型拼接
+    state_vectors: Optional[np.ndarray] = None      # 状态向量 [num_samples, dim]
+    action_vectors: Optional[np.ndarray] = None     # 动作向量 [num_samples, dim]
+    state_labels: Optional[np.ndarray] = None       # 状态类别标签
+    action_labels: Optional[np.ndarray] = None      # 动作类别标签
+
+
+class DataProcessor:
+    """数据处理类，负责数据加载、预处理和特征提取"""
+    
+    def __init__(self, embedding_model, browser_keywords: List[str] = None):
+        self.embedding_model = embedding_model
+        self.browser_keywords = browser_keywords or ["chrome", "firefox", "edge", "safari", "opera"]
+    
+    def load_local_data(self, data_path: str) -> LocalDataInfo:
+        """加载本地数据"""
+        with open(data_path, 'r', encoding='utf-8') as f:
+            raw_data = json.load(f)
+        
+        # 处理原始数据
+        processed_data = []
+        state_path_strings = []
+        action_path_strings = []
+        
+        for item in raw_data:
+            if isinstance(item, list) and len(item) >= 3:
+                process, window, action = item[0], item[1], item[2]
+                processed_data.append((process, window, action))
+                
+                # 构建状态路径字符串（进程-窗口）
+                state_path = f"{process}_{window}"
+                state_path_strings.append(state_path)
+                
+                # 根据进程类型构建动作路径字符串
+                if any(keyword in process.lower() for keyword in self.browser_keywords):
+                    # 浏览器相关动作
+                    action_path = f"{process}_{action}"
+                else:
+                    # 非浏览器动作
+                    action_path = f"{process}_{action}"
+                action_path_strings.append(action_path)
+        
+        return LocalDataInfo(
+            raw_data=processed_data,
+            state_path_strings=state_path_strings,
+            action_path_strings=action_path_strings
+        )
+    
+    def preprocess_data(self, local_data: LocalDataInfo) -> LocalDataInfo:
+        """预处理数据，生成嵌入向量"""
+        # 生成状态向量
+        state_vectors = self.embedding_model.encode(local_data.state_path_strings)
+        local_data.state_vectors = state_vectors
+        
+        # 生成动作向量
+        action_vectors = self.embedding_model.encode(local_data.action_path_strings)
+        local_data.action_vectors = action_vectors
+        
+        return local_data
+    
+    def cluster_local_data(self, local_data: LocalDataInfo, n_clusters: int = 5) -> LocalDataInfo:
+        """对本地数据进行聚类"""
+        # 对状态向量进行聚类
+        if local_data.state_vectors is not None:
+            kmeans_states = KMeans(n_clusters=min(n_clusters, len(local_data.state_vectors)), random_state=42)
+            state_labels = kmeans_states.fit_predict(local_data.state_vectors)
+            local_data.state_labels = state_labels
+        
+        # 对动作向量进行聚类
+        if local_data.action_vectors is not None:
+            kmeans_actions = KMeans(n_clusters=min(n_clusters, len(local_data.action_vectors)), random_state=42)
+            action_labels = kmeans_actions.fit_predict(local_data.action_vectors)
+            local_data.action_labels = action_labels
+        
+        return local_data
