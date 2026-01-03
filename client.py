@@ -203,7 +203,11 @@ class FederatedClusteringClient:
             msg_data = json.loads(message)
             msg_type = msg_data.get("type")
             
-            if msg_type == "registration_confirmed":
+            if msg_type == "registration_received":
+                self.logger.medium(f"服务器已接收注册请求，准备发送本地原型数据")
+                # 在收到注册接收确认后，发送本地原型数据
+                await self.send_local_prototypes()
+            elif msg_type == "registration_confirmed":
                 self.logger.medium(f"客户端 {self.client_id} 注册成功")
             elif msg_type == "request_prototypes":
                 await self.send_local_prototypes()
