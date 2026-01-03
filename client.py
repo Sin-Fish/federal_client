@@ -33,11 +33,10 @@ try:
         ClientPrototypesMessage, 
         ModelUpdateMessage
     )
-    from federal_client.config import Config
-    from federal_client.data_processor import DataProcessor, LocalDataInfo
-    from federal_client.model_manager import ModelManager
+    from federal_client.config.config import Config
+    from federal_client.data_processor.data_processor import DataProcessor, LocalDataInfo
+    from federal_client.model_manager.model_manager import ModelManager
     from federal_client.federal_common.util.logger import get_logger
-    from federal_client.federal_common.util.schedule import Scheduler  # 新增调度器导入
     from federal_client.federal_common.model.base_models import PredictionLSTM, DecisionLSTM
 except ImportError as e:
     print(f"导入模块失败: {e}")
@@ -64,8 +63,6 @@ class FederatedClusteringClient:
         
         # 初始化日志和调度器
         self.logger = get_logger("FedClusterClient")
-        self.scheduler = Scheduler()  # 使用通用调度器
-        
         # 服务器通信
         self.websocket: Optional[websockets.WebSocketClientProtocol] = None
         self.connected = False

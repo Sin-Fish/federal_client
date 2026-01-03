@@ -42,10 +42,6 @@ config.local
 logs/
 
 # Data files (local data)
-*.json
-*.csv
-*.data
-*.bin
 data/
 
 # OS generated files
