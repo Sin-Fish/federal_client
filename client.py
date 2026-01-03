@@ -35,8 +35,9 @@ try:
     )
     from federal_client.config import Config
     from federal_client.data_processor import DataProcessor, LocalDataInfo
-    from federal_client.model_manager import ModelManager, PredictionLSTM, DecisionLSTM
+    from federal_client.model_manager import ModelManager
     from federal_common.util.logger import get_logger
+    from federal_common.model.base_models import PredictionLSTM, DecisionLSTM
 except ImportError as e:
     print(f"导入模块失败: {e}")
     # 临时定义，确保代码可运行
@@ -79,6 +80,7 @@ class FederatedClusteringClient:
         
         # 模型管理器
         self.model_manager: Optional[ModelManager] = None
+        # 预测与决策模型 (现在由通用模型类直接实例化)
         self.prediction_models: Optional[List[PredictionLSTM]] = None  # N个预测模型
         self.decision_model: Optional[DecisionLSTM] = None             # 1个决策模型
         

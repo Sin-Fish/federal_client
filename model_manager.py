@@ -9,32 +9,8 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader, TensorDataset
 
-
-class PredictionLSTM(nn.Module):
-    """预测LSTM模型"""
-    def __init__(self, input_dim: int, output_dim: int):
-        super().__init__()
-        self.lstm = nn.LSTM(input_dim, 128, batch_first=True, num_layers=2)
-        self.dropout = nn.Dropout(0.3)
-        self.fc = nn.Linear(128, output_dim)
-        
-    def forward(self, x):
-        lstm_out, _ = self.lstm(x)
-        last_output = lstm_out[:, -1, :]
-        return self.fc(self.dropout(last_output))
-
-
-class DecisionLSTM(nn.Module):
-    """决策LSTM模型"""
-    def __init__(self, input_dim: int, output_dim: int):
-        super().__init__()
-        self.lstm = nn.LSTM(input_dim, 64, batch_first=True, num_layers=1)
-        self.fc = nn.Linear(64, output_dim)
-        
-    def forward(self, x):
-        lstm_out, _ = self.lstm(x)
-        last_output = lstm_out[:, -1, :]
-        return self.fc(last_output)
+# 从通用模块导入模型
+from federal_common.model.base_models import PredictionLSTM, DecisionLSTM
 
 
 class ModelManager:
