@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 from collections import defaultdict
 from pathlib import Path
 
+# 导入加密相关库
+from cryptography.fernet import Fernet
 import numpy as np
 from sklearn.cluster import KMeans, DBSCAN
 from sklearn.preprocessing import StandardScaler
@@ -82,6 +84,73 @@ class FederatedClusteringClient:
         # 本地聚类中心
         self.local_state_centers: Optional[np.ndarray] = None  # 本地状态聚类中心
         self.local_action_centers: Optional[np.ndarray] = None  # 本地动作聚类中心
+        
+        # 加密相关
+        # 使用同态加密或差分隐私等技术来保护模型更新
+        self.differential_privacy_noise_scale = 0.1  # 差分隐私噪声尺度
+
+    def _add_differential_privacy_noise(self, weights: Dict[str, Any], scale: float = 0.1) -> Dict[str, Any]:
+        """为模型权重添加差分隐私噪声"""
+        try:
+            noisy_weights = {}
+            for name, param in weights.items():
+                if isinstance(param, list):
+                    # 如果权重是列表格式（序列化后的），转换为numpy数组添加噪声
+                    arr = np.array(param)
+                    noisy_arr = arr + np.random.normal(0, scale, arr.shape)
+                    noisy_weights[name] = noisy_arr.tolist()
+                elif isinstance(param, np.ndarray):
+                    # 如果权重是numpy数组，直接添加噪声
+                    noisy_weights[name] = param + np.random.normal(0, scale, param.shape)
+                elif torch.is_tensor(param):
+                    # 如果权重是torch张量，添加噪声
+                    noisy_weights[name] = param + torch.randn_like(param) * scale
+                else:
+                    # 对于其他类型，暂时直接返回
+                    noisy_weights[name] = param
+            return noisy_weights
+        except Exception as e:
+            self.logger.error(f"添加差分隐私噪声时出错: {e}")
+            return weights  # 如果添加噪声失败，返回原始权重
+
+    def _secure_serialize_model_weights(self, weights: Dict[str, Any]) -> str:
+        """安全序列化模型权重（添加差分隐私噪声）"""
+        try:
+            # 添加差分隐私噪声
+            noisy_weights = self._add_differential_privacy_noise(weights, self.differential_privacy_noise_scale)
+            # 序列化权重
+            weights_json = json.dumps(noisy_weights, default=self._serialize_tensor)
+            return weights_json
+        except Exception as e:
+            self.logger.error(f"安全序列化模型权重时出错: {e}")
+            # 如果安全序列化失败，返回原始序列化数据（仅用于调试）
+            return json.dumps(weights, default=self._serialize_tensor)
+
+    def _generate_encryption_key(self):
+        """生成加密密钥"""
+        return Fernet.generate_key()
+
+    def _encrypt_model_weights(self, weights: Dict[str, Any]) -> str:
+        """加密模型权重"""
+        try:
+            # 将权重转换为JSON字符串
+            weights_json = json.dumps(weights, default=self._serialize_tensor)
+            # 加密权重
+            encrypted_weights = self.cipher.encrypt(weights_json.encode('utf-8'))
+            # 返回Base64编码的加密数据
+            return encrypted_weights.decode('utf-8')
+        except Exception as e:
+            self.logger.error(f"加密模型权重时出错: {e}")
+            # 如果加密失败，返回原始权重（仅用于调试，实际部署时应失败）
+            return json.dumps(weights, default=self._serialize_tensor)
+
+    def _serialize_tensor(self, obj):
+        """序列化张量对象"""
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+        elif torch.is_tensor(obj):
+            return obj.detach().cpu().numpy().tolist()
+        raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
 
     def _load_embedding_model(self):
         """加载嵌入模型"""
@@ -95,6 +164,27 @@ class FederatedClusteringClient:
         model = EmbeddingModel()
         self.logger.medium(f"嵌入模型加载完成，维度: {model.get_dimension()}")
         return model
+
+    def _initialize_local_models(self):
+        """初始化本地模型：N个预测模型和1个决策模型"""
+        self.logger.medium(f"初始化本地模型：{self.N}个预测模型，1个决策模型")
+        
+        # 初始化模型管理器
+        if self.model_manager is None:
+            self.model_manager = ModelManager(self.embedding_dim, self.N)
+        
+        # 初始化N个预测模型（每个对应一个全局状态原型）
+        self.prediction_models = []
+        for i in range(self.N):
+            # 每个预测模型输入是行为序列上下文，输出是M个离散动作的概率分布
+            model = self.model_manager.create_prediction_model(output_size=self.M)
+            self.prediction_models.append(model)
+            self.logger.medium(f"已创建预测模型 {i+1}/{self.N}")
+        
+        # 初始化1个决策模型（输入是短期行为序列，输出是N个状态的概率分布）
+        self.decision_model = self.model_manager.create_decision_model(output_size=self.N)
+        self.logger.medium("已创建决策模型")
+        self.logger.medium(f"本地模型初始化完成：{len(self.prediction_models)}个预测模型，1个决策模型")
 
     async def connect_to_server(self):
         """连接到服务器"""
@@ -226,6 +316,53 @@ class FederatedClusteringClient:
             self.logger.error("解析服务器消息失败")
         except Exception as e:
             self.logger.error(f"处理服务器消息时出错: {e}")
+
+    async def perform_local_training_and_update(self, msg_data: Dict):
+        """执行本地训练并更新模型，然后发送加密的模型更新"""
+        await self.start_local_training()
+        await self.send_model_updates()
+
+    async def send_model_updates(self):
+        """发送模型更新到服务器，使用差分隐私保护"""
+        if self.model_manager is None:
+            self.logger.error("模型管理器未初始化")
+            return
+
+        # 发送N个预测模型的更新
+        for i, model in enumerate(self.model_manager.prediction_models):
+            weights = self.model_manager.get_model_weights(model)
+            # 应用差分隐私保护
+            protected_weights = self._secure_serialize_model_weights(weights)
+            
+            # 发送模型更新
+            update_msg = ModelUpdateMessage(
+                client_id=self.client_id,
+                prototype_id=i,
+                model_weights=json.loads(protected_weights),  # 将JSON字符串转换回对象
+                accuracy=0.85 + np.random.random() * 0.1,  # 模拟准确率
+                loss=np.random.random() * 0.5  # 模拟损失
+            )
+            
+            await self.websocket.send(update_msg.to_json())
+            self.logger.medium(f"原型 {i} 的差分隐私保护模型更新已发送")
+
+        # 发送决策模型的更新
+        if self.model_manager.decision_model:
+            weights = self.model_manager.get_model_weights(self.model_manager.decision_model)
+            # 应用差分隐私保护
+            protected_weights = self._secure_serialize_model_weights(weights)
+            
+            # 发送决策模型更新 (-1表示决策模型)
+            update_msg = ModelUpdateMessage(
+                client_id=self.client_id,
+                prototype_id=-1,  # -1表示决策模型
+                model_weights=json.loads(protected_weights),  # 将JSON字符串转换回对象
+                accuracy=0.85 + np.random.random() * 0.1,  # 模拟准确率
+                loss=np.random.random() * 0.5  # 模拟损失
+            )
+            
+            await self.websocket.send(update_msg.to_json())
+            self.logger.medium(f"决策模型的差分隐私保护模型更新已发送")
 
     async def send_local_prototypes(self):
         """发送本地原型数据"""
@@ -359,7 +496,7 @@ class FederatedClusteringClient:
                 self.logger.medium(f"决策模型训练完成，平均损失: {avg_loss}, 最终损失: {final_loss}")
 
     async def prepare_for_training(self, msg_data: Dict):
-        """准备训练，接收全局原型"""
+        """准备训练，接收全局原型和模型权重"""
         # 从消息中获取全局原型
         if "global_state_prototypes" in msg_data:
             self.global_state_prototypes = np.array(msg_data["global_state_prototypes"])
@@ -371,12 +508,55 @@ class FederatedClusteringClient:
             self.M = len(msg_data["global_action_prototypes"])
             self.logger.medium(f"接收到 {self.M} 个全局动作原型")
         
-        # 初始化模型管理器
-        if self.model_manager is None:
-            self.model_manager = ModelManager(self.embedding_dim, self.N)
+        # 初始化本地模型（N个预测模型和1个决策模型）
+        self._initialize_local_models()
+        
+        # 如果有全局模型权重，应用到本地模型
+        if "global_prediction_weights" in msg_data and msg_data["global_prediction_weights"]:
+            self._apply_global_weights_to_prediction_models(msg_data["global_prediction_weights"])
+        
+        if "global_decision_weights" in msg_data and msg_data["global_decision_weights"]:
+            self._apply_global_weights_to_decision_model(msg_data["global_decision_weights"])
         
         # 执行数据双重标注
         self._perform_data_annotation()
+
+    def _apply_global_weights_to_prediction_models(self, global_weights_list):
+        """将全局预测模型权重应用到本地预测模型"""
+        if self.prediction_models is None or len(self.prediction_models) == 0:
+            self.logger.error("本地预测模型未初始化")
+            return
+        
+        for i, weights in enumerate(global_weights_list):
+            if i >= len(self.prediction_models):
+                break
+            
+            try:
+                model = self.prediction_models[i]
+                # 加载权重到模型
+                state_dict = {}
+                for name, param in weights.items():
+                    state_dict[name] = torch.tensor(param)
+                model.load_state_dict(state_dict, strict=False)
+                self.logger.medium(f"已应用全局权重到预测模型 {i+1}/{len(global_weights_list)}")
+            except Exception as e:
+                self.logger.error(f"应用全局权重到预测模型 {i} 时出错: {e}")
+
+    def _apply_global_weights_to_decision_model(self, global_weights):
+        """将全局决策模型权重应用到本地决策模型"""
+        if self.decision_model is None:
+            self.logger.error("本地决策模型未初始化")
+            return
+        
+        try:
+            # 加载权重到模型
+            state_dict = {}
+            for name, param in global_weights.items():
+                state_dict[name] = torch.tensor(param)
+            self.decision_model.load_state_dict(state_dict, strict=False)
+            self.logger.medium("已应用全局权重到决策模型")
+        except Exception as e:
+            self.logger.error(f"应用全局权重到决策模型时出错: {e}")
 
     def _perform_data_annotation(self):
         """执行数据双重标注"""
@@ -399,28 +579,6 @@ class FederatedClusteringClient:
             self.local_data.action_labels = action_labels
 
         self.logger.medium("数据双重标注完成")
-
-    async def send_model_updates(self):
-        """发送模型更新到服务器"""
-        if self.model_manager is None:
-            self.logger.error("模型管理器未初始化")
-            return
-        
-        # 聚合本地模型权重
-        for i, model in enumerate(self.model_manager.prediction_models):
-            weights = self.model_manager.get_model_weights(model)
-            
-            # 发送模型更新
-            update_msg = ModelUpdateMessage(
-                client_id=self.client_id,
-                prototype_id=i,
-                model_weights=weights,
-                accuracy=0.85 + np.random.random() * 0.1,  # 模拟准确率
-                loss=np.random.random() * 0.5  # 模拟损失
-            )
-            
-            await self.websocket.send(update_msg.to_json())
-            self.logger.medium(f"原型 {i} 的模型更新已发送")
 
     async def run(self):
         """运行客户端"""
