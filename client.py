@@ -154,23 +154,21 @@ class FederatedClusteringClient:
         if self.model_manager is None:
             self.model_manager = ModelManager(self.embedding_dim, self.N)
         
-        # 初始化N个预测模型（每个对应一个全局状态原型）
-        self.prediction_models = []
-        for i in range(self.N):
-            # 每个预测模型输入是行为序列上下文，输出是M个离散动作的概率分布
-            model = self.model_manager.create_prediction_model(output_size=self.M)
-            self.prediction_models.append(model)
-            self.logger.medium(f"已创建预测模型 {i+1}/{self.N}")
+        # 使用模型管理器中已创建的预测模型
+        self.prediction_models = self.model_manager.prediction_models
+        for i in range(len(self.prediction_models)):
+            self.logger.medium(f"已创建预测模型 {i+1}/{len(self.prediction_models)}")
         
-        # 初始化1个决策模型（输入是短期行为序列，输出是N个状态的概率分布）
-        self.decision_model = self.model_manager.create_decision_model(output_size=self.N)
+        # 使用模型管理器中已创建的决策模型
+        self.decision_model = self.model_manager.decision_model
         self.logger.medium("已创建决策模型")
         self.logger.medium(f"本地模型初始化完成：{len(self.prediction_models)}个预测模型，1个决策模型")
 
     async def connect_to_server(self):
         """连接到服务器"""
         try:
-            self.websocket = await websockets.connect(self.server_uri)
+            # 设置WebSocket连接的最大消息大小，以避免"message too big"错误
+            self.websocket = await websockets.connect(self.server_uri, max_size=100 * 1024 * 1024)  # 100MB
             self.connected = True
             self.logger.medium(f"成功连接到服务器: {self.server_uri}")
             
@@ -291,6 +289,9 @@ class FederatedClusteringClient:
             elif msg_type == "start_training_request":
                 # 服务器发送开始训练的确认
                 self.logger.medium("收到服务器开始训练的确认")
+            elif msg_type == "start_training_confirmed":
+                # 服务器确认开始训练请求
+                self.logger.medium("收到服务器训练开始确认")
             else:
                 self.logger.warning(f"未知消息类型: {msg_type}")
         except json.JSONDecodeError:
