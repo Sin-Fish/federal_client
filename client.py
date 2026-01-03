@@ -26,7 +26,7 @@ from websockets.exceptions import ConnectionClosedOK, ConnectionClosedError
 
 # 导入自定义模块
 try:
-    from federal_common.protocol import (
+    from federal_client.federal_common.protocol import (
         RegisterMessage, 
         StatusUpdateMessage, 
         DataSubmissionMessage, 
@@ -36,8 +36,9 @@ try:
     from federal_client.config import Config
     from federal_client.data_processor import DataProcessor, LocalDataInfo
     from federal_client.model_manager import ModelManager
-    from federal_common.util.logger import get_logger
-    from federal_common.model.base_models import PredictionLSTM, DecisionLSTM
+    from federal_client.federal_common.util.logger import get_logger
+    from federal_client.federal_common.util.schedule import Scheduler  # 新增调度器导入
+    from federal_client.federal_common.model.base_models import PredictionLSTM, DecisionLSTM
 except ImportError as e:
     print(f"导入模块失败: {e}")
     # 临时定义，确保代码可运行
@@ -61,8 +62,9 @@ class FederatedClusteringClient:
         self.server_uri = f"ws://{server_host}:{server_port}"
         self.data_path = data_path
         
-        # 初始化日志
+        # 初始化日志和调度器
         self.logger = get_logger("FedClusterClient")
+        self.scheduler = Scheduler()  # 使用通用调度器
         
         # 服务器通信
         self.websocket: Optional[websockets.WebSocketClientProtocol] = None
@@ -311,7 +313,7 @@ class FederatedClusteringClient:
                 await self.connect_to_server()
             except Exception as e:
                 self.logger.error(f"客户端连接失败: {e}")
-                await asyncio.sleep(Config.WS_RECONNECT_INTERVAL)
+                await self.scheduler.wait(Config.WS_RECONNECT_INTERVAL)  # 使用调度器进行等待，便于未来扩展（如指数退避）
 
 def main():
     """主函数"""
