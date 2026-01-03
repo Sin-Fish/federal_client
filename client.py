@@ -14,8 +14,7 @@ from datetime import datetime, timedelta
 from collections import defaultdict
 from pathlib import Path
 
-# 导入加密相关库
-from cryptography.fernet import Fernet
+# 导入加密相关库（实际上客户端使用差分隐私，不需要加密库）
 import numpy as np
 from sklearn.cluster import KMeans, DBSCAN
 from sklearn.preprocessing import StandardScaler
@@ -85,8 +84,8 @@ class FederatedClusteringClient:
         self.local_state_centers: Optional[np.ndarray] = None  # 本地状态聚类中心
         self.local_action_centers: Optional[np.ndarray] = None  # 本地动作聚类中心
         
-        # 加密相关
-        # 使用同态加密或差分隐私等技术来保护模型更新
+        # 隐私保护相关
+        # 使用差分隐私技术来保护模型更新
         self.differential_privacy_noise_scale = 0.1  # 差分隐私噪声尺度
 
     def _add_differential_privacy_noise(self, weights: Dict[str, Any], scale: float = 0.1) -> Dict[str, Any]:
@@ -124,24 +123,6 @@ class FederatedClusteringClient:
         except Exception as e:
             self.logger.error(f"安全序列化模型权重时出错: {e}")
             # 如果安全序列化失败，返回原始序列化数据（仅用于调试）
-            return json.dumps(weights, default=self._serialize_tensor)
-
-    def _generate_encryption_key(self):
-        """生成加密密钥"""
-        return Fernet.generate_key()
-
-    def _encrypt_model_weights(self, weights: Dict[str, Any]) -> str:
-        """加密模型权重"""
-        try:
-            # 将权重转换为JSON字符串
-            weights_json = json.dumps(weights, default=self._serialize_tensor)
-            # 加密权重
-            encrypted_weights = self.cipher.encrypt(weights_json.encode('utf-8'))
-            # 返回Base64编码的加密数据
-            return encrypted_weights.decode('utf-8')
-        except Exception as e:
-            self.logger.error(f"加密模型权重时出错: {e}")
-            # 如果加密失败，返回原始权重（仅用于调试，实际部署时应失败）
             return json.dumps(weights, default=self._serialize_tensor)
 
     def _serialize_tensor(self, obj):
@@ -332,13 +313,13 @@ class FederatedClusteringClient:
         for i, model in enumerate(self.model_manager.prediction_models):
             weights = self.model_manager.get_model_weights(model)
             # 应用差分隐私保护
-            protected_weights = self._secure_serialize_model_weights(weights)
+            protected_weights = self._add_differential_privacy_noise(weights, self.differential_privacy_noise_scale)
             
             # 发送模型更新
             update_msg = ModelUpdateMessage(
                 client_id=self.client_id,
                 prototype_id=i,
-                model_weights=json.loads(protected_weights),  # 将JSON字符串转换回对象
+                model_weights=protected_weights,  # 直接发送添加了噪声的权重
                 accuracy=0.85 + np.random.random() * 0.1,  # 模拟准确率
                 loss=np.random.random() * 0.5  # 模拟损失
             )
@@ -350,13 +331,13 @@ class FederatedClusteringClient:
         if self.model_manager.decision_model:
             weights = self.model_manager.get_model_weights(self.model_manager.decision_model)
             # 应用差分隐私保护
-            protected_weights = self._secure_serialize_model_weights(weights)
+            protected_weights = self._add_differential_privacy_noise(weights, self.differential_privacy_noise_scale)
             
             # 发送决策模型更新 (-1表示决策模型)
             update_msg = ModelUpdateMessage(
                 client_id=self.client_id,
                 prototype_id=-1,  # -1表示决策模型
-                model_weights=json.loads(protected_weights),  # 将JSON字符串转换回对象
+                model_weights=protected_weights,  # 直接发送添加了噪声的权重
                 accuracy=0.85 + np.random.random() * 0.1,  # 模拟准确率
                 loss=np.random.random() * 0.5  # 模拟损失
             )
