@@ -116,7 +116,7 @@ class FederatedClusteringClient:
         """注册客户端到服务器"""
         # 加载本地数据
         self.data_processor = DataProcessor(self.embedding_model, self.browser_keywords)
-        self.local_data = self.data_processor.load_local_data(self.data_path)
+        self.local_data = self._load_local_data(self.data_path)
         
         # 预处理数据
         self.local_data = self.data_processor.preprocess_data(self.local_data)
@@ -141,6 +141,43 @@ class FederatedClusteringClient:
         
         await self.websocket.send(register_msg.to_json())
         self.logger.medium("客户端注册消息已发送")
+
+    def _load_local_data(self, data_path: str) -> LocalDataInfo:
+        """加载本地数据，支持文件夹或单个文件"""
+        path = Path(data_path)
+        all_raw_data = []
+        all_state_path_strings = []
+        all_action_path_strings = []
+        
+        if path.is_file() and path.suffix.lower() == '.jsonl':
+            # 单个JSONL文件
+            local_data = self.data_processor.load_local_data(data_path)
+            all_raw_data.extend(local_data.raw_data)
+            all_state_path_strings.extend(local_data.state_path_strings)
+            all_action_path_strings.extend(local_data.action_path_strings)
+        elif path.is_dir():
+            # 文件夹，读取所有JSONL文件
+            jsonl_files = list(path.glob('*.jsonl'))
+            if not jsonl_files:
+                self.logger.error(f"在目录 {data_path} 中未找到任何JSONL文件")
+                raise FileNotFoundError(f"在目录 {data_path} 中未找到任何JSONL文件")
+                
+            for jsonl_file in jsonl_files:
+                self.logger.medium(f"加载数据文件: {jsonl_file}")
+                local_data = self.data_processor.load_local_data(str(jsonl_file))
+                all_raw_data.extend(local_data.raw_data)
+                all_state_path_strings.extend(local_data.state_path_strings)
+                all_action_path_strings.extend(local_data.action_path_strings)
+        else:
+            self.logger.error(f"路径不存在或不是有效的JSONL文件或目录: {data_path}")
+            raise FileNotFoundError(f"路径不存在或不是有效的JSONL文件或目录: {data_path}")
+        
+        # 创建合并后的LocalDataInfo对象
+        return LocalDataInfo(
+            raw_data=all_raw_data,
+            state_path_strings=all_state_path_strings,
+            action_path_strings=all_action_path_strings
+        )
 
     def _generate_data_fingerprint(self) -> str:
         """生成数据指纹"""
@@ -394,7 +431,7 @@ def main():
     parser.add_argument("--client-id", required=True, help="客户端ID")
     parser.add_argument("--server-host", default="localhost", help="服务器地址")
     parser.add_argument("--server-port", type=int, default=8765, help="服务器端口")
-    parser.add_argument("--data-path", default="./local_data.json", help="本地数据路径")
+    parser.add_argument("--data-path", required=True, help="本地数据路径（可以是JSONL文件或包含JSONL文件的目录）")
     
     args = parser.parse_args()
     

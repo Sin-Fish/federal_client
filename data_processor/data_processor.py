@@ -36,34 +36,74 @@ class DataProcessor:
     
     def load_local_data(self, data_path: str) -> LocalDataInfo:
         """加载本地数据"""
-        with open(data_path, 'r', encoding='utf-8') as f:
-            raw_data = json.load(f)
-        
-        # 处理原始数据
-        processed_data = []
+        raw_data = []
         state_path_strings = []
         action_path_strings = []
         
-        for item in raw_data:
-            if isinstance(item, list) and len(item) >= 3:
-                process, window, action = item[0], item[1], item[2]
-                processed_data.append((process, window, action))
+        # 读取JSONL格式的数据
+        with open(data_path, 'r', encoding='utf-8') as f:
+            for line_num, line in enumerate(f, 1):
+                line = line.strip()
+                if not line:
+                    continue  # 跳过空行
                 
-                # 构建状态路径字符串（进程-窗口）
-                state_path = f"{process}_{window}"
-                state_path_strings.append(state_path)
-                
-                # 根据进程类型构建动作路径字符串
-                if any(keyword in process.lower() for keyword in self.browser_keywords):
-                    # 浏览器相关动作: 进程-一级窗口-操作
-                    action_path = f"{process}_{window}_{action}"
-                else:
-                    # 非浏览器动作: 进程-操作
-                    action_path = f"{process}_{action}"
-                action_path_strings.append(action_path)
+                try:
+                    record = json.loads(line)
+                    
+                    # 跳过元数据行
+                    if record.get("type") == "metadata":
+                        continue
+                    
+                    # 提取环境信息
+                    environment = record.get("environment", {})
+                    process = environment.get("process_name", "unknown")
+                    window = environment.get("window_title", "unknown")
+                    
+                    # 提取事件类型作为操作
+                    event_type = record.get("event_type", "unknown")
+                    
+                    # 如果是键盘事件，包含按键信息
+                    if "keyboard_event" in record and record["keyboard_event"]:
+                        key_info = record["keyboard_event"].get("key", "")
+                        if key_info:
+                            action = f"{event_type}_{key_info}"
+                        else:
+                            action = event_type
+                    # 如果是鼠标事件，包含按钮信息
+                    elif "mouse_event" in record and record["mouse_event"]:
+                        button_info = record["mouse_event"].get("button", "")
+                        if button_info:
+                            action = f"{event_type}_{button_info}"
+                        else:
+                            action = event_type
+                    else:
+                        action = event_type
+                    
+                    # 添加到原始数据
+                    raw_data.append((process, window, action))
+                    
+                    # 构建状态路径字符串（进程-窗口）
+                    state_path = f"{process}_{window}"
+                    state_path_strings.append(state_path)
+                    
+                    # 根据进程类型构建动作路径字符串
+                    if any(keyword in process.lower() for keyword in self.browser_keywords):
+                        # 浏览器相关动作: 进程-一级窗口-操作
+                        action_path = f"{process}_{window}_{action}"
+                    else:
+                        # 非浏览器动作: 进程-操作
+                        action_path = f"{process}_{action}"
+                    action_path_strings.append(action_path)
+                    
+                except json.JSONDecodeError:
+                    print(f"警告: 第 {line_num} 行不是有效的JSON格式，已跳过")
+                    continue
+                except Exception as e:
+                    print(f"警告: 处理第 {line_num} 行时出错: {e}，已跳过")
+                    continue
         
         return LocalDataInfo(
-            raw_data=processed_data,
+            raw_data=raw_data,
             state_path_strings=state_path_strings,
             action_path_strings=action_path_strings
         )
