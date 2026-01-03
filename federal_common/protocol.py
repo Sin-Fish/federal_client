@@ -128,7 +128,8 @@ class ClientPrototypesMessage:
     """客户端原型数据消息"""
     type: str = "send_local_prototypes"
     client_id: str = ""
-    prototypes: Optional[List[List[float]]] = None  # 原型中心列表
+    state_prototypes: Optional[List[List[float]]] = None  # 状态原型中心列表
+    action_prototypes: Optional[List[List[float]]] = None  # 动作原型中心列表
     request_id: Optional[str] = None
     timestamp: Optional[str] = None
 

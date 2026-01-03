@@ -24,31 +24,19 @@ from torch.utils.data import DataLoader, TensorDataset
 import websockets
 from websockets.exceptions import ConnectionClosedOK, ConnectionClosedError
 
-# 导入自定义模块
-try:
-    from federal_client.federal_common.protocol import (
-        RegisterMessage, 
-        StatusUpdateMessage, 
-        DataSubmissionMessage, 
-        ClientPrototypesMessage, 
-        ModelUpdateMessage
-    )
-    from federal_client.config.config import Config
-    from federal_client.data_processor.data_processor import DataProcessor, LocalDataInfo
-    from federal_client.model_manager.model_manager import ModelManager
-    from federal_client.federal_common.util.logger import get_logger
-    from federal_client.federal_common.model.base_models import PredictionLSTM, DecisionLSTM
-except ImportError as e:
-    print(f"导入模块失败: {e}")
-    # 临时定义，确保代码可运行
-    class EmbeddingModel:
-        def __init__(self): 
-            self.dimension = 384
-            self.model = None
-        def get_dimension(self): return self.dimension
-        def encode(self, texts): 
-            # 模拟嵌入，实际应使用预训练模型
-            return np.random.randn(len(texts), self.dimension).astype(np.float32)
+# 导入自定义模块 - 使用本地副本
+from federal_client.federal_common.protocol import (
+    RegisterMessage, 
+    StatusUpdateMessage, 
+    DataSubmissionMessage, 
+    ClientPrototypesMessage, 
+    ModelUpdateMessage
+)
+from federal_client.config import Config
+from federal_client.data_processor import DataProcessor, LocalDataInfo
+from federal_client.model_manager import ModelManager
+from federal_client.federal_common.util.logger import get_logger
+from federal_client.federal_common.model.base_models import PredictionLSTM, DecisionLSTM
 
 
 class FederatedClusteringClient:
@@ -76,10 +64,11 @@ class FederatedClusteringClient:
         # 全局原型与模型
         self.global_state_prototypes: Optional[np.ndarray] = None  # [N, dim]
         self.global_action_prototypes: Optional[np.ndarray] = None # [M, dim]
+        self.N = Config.DEFAULT_PROTOTYPES  # 全局状态原型数
+        self.M = 50  # 全局动作原型数
         
         # 模型管理器
         self.model_manager: Optional[ModelManager] = None
-        # 预测与决策模型 (现在由通用模型类直接实例化)
         self.prediction_models: Optional[List[PredictionLSTM]] = None  # N个预测模型
         self.decision_model: Optional[DecisionLSTM] = None             # 1个决策模型
         
@@ -89,6 +78,10 @@ class FederatedClusteringClient:
         
         # 数据处理器
         self.data_processor: Optional[DataProcessor] = None
+        
+        # 本地聚类中心
+        self.local_state_centers: Optional[np.ndarray] = None  # 本地状态聚类中心
+        self.local_action_centers: Optional[np.ndarray] = None  # 本地动作聚类中心
 
     def _load_embedding_model(self):
         """加载嵌入模型"""
@@ -128,8 +121,12 @@ class FederatedClusteringClient:
         # 预处理数据
         self.local_data = self.data_processor.preprocess_data(self.local_data)
         
-        # 聚类本地数据
-        self.local_data = self.data_processor.cluster_local_data(self.local_data)
+        # 聚类本地数据 - 动作聚类数为进程数*2
+        self.local_data = self.data_processor.cluster_local_data(
+            self.local_data, 
+            n_state_clusters=self.N
+            # n_action_clusters参数将由cluster_local_data方法自动计算
+        )
         
         # 计算数据指纹
         data_fingerprint = self._generate_data_fingerprint()
@@ -175,6 +172,8 @@ class FederatedClusteringClient:
                 await self.perform_local_training_and_update(msg_data)
             elif msg_type == "start_training":
                 await self.start_local_training()
+            elif msg_type == "training_ready":
+                await self.prepare_for_training(msg_data)
             else:
                 self.logger.warning(f"未知消息类型: {msg_type}")
         except json.JSONDecodeError:
@@ -190,22 +189,43 @@ class FederatedClusteringClient:
         
         # 准备状态原型
         if self.local_data.state_labels is not None:
+            # 获取聚类中心作为本地状态原型
             unique_labels = np.unique(self.local_data.state_labels)
-            state_prototypes = []
+            state_centers = []
             
             for label in unique_labels:
                 mask = self.local_data.state_labels == label
                 cluster_data = self.local_data.state_vectors[mask]
                 if len(cluster_data) > 0:
-                    prototype = np.mean(cluster_data, axis=0)
-                    state_prototypes.append(prototype.tolist())
+                    center = np.mean(cluster_data, axis=0)
+                    state_centers.append(center.tolist())
+            
+            self.local_state_centers = np.array(state_centers)
         else:
-            state_prototypes = []
+            self.local_state_centers = np.array([])
+        
+        # 准备动作原型
+        if self.local_data.action_labels is not None:
+            # 获取聚类中心作为本地动作原型
+            unique_labels = np.unique(self.local_data.action_labels)
+            action_centers = []
+            
+            for label in unique_labels:
+                mask = self.local_data.action_labels == label
+                cluster_data = self.local_data.action_vectors[mask]
+                if len(cluster_data) > 0:
+                    center = np.mean(cluster_data, axis=0)
+                    action_centers.append(center.tolist())
+            
+            self.local_action_centers = np.array(action_centers)
+        else:
+            self.local_action_centers = np.array([])
         
         # 发送原型数据
         prototypes_msg = ClientPrototypesMessage(
             client_id=self.client_id,
-            prototypes=state_prototypes
+            state_prototypes=self.local_state_centers.tolist() if len(self.local_state_centers) > 0 else [],
+            action_prototypes=self.local_action_centers.tolist() if len(self.local_action_centers) > 0 else []
         )
         
         await self.websocket.send(prototypes_msg.to_json())
@@ -240,45 +260,99 @@ class FederatedClusteringClient:
 
     async def _perform_training_round(self):
         """执行训练轮次"""
-        if self.local_data is None or self.local_data.state_vectors is None:
-            self.logger.error("本地数据未加载或状态向量为空")
+        if self.local_data is None or self.local_data.state_vectors is None or self.local_data.action_labels is None:
+            self.logger.error("本地数据未加载或状态向量/动作标签为空")
             return
         
         # 准备训练数据
         X = self.local_data.state_vectors
-        y = self.local_data.state_vectors  # 使用状态向量作为预测目标（简化实现）
+        action_targets = self.local_data.action_labels  # 动作标签作为预测目标
         
-        # 训练预测模型
-        for i, model in enumerate(self.model_manager.prediction_models):
-            if i < len(self.local_data.state_labels):
-                # 根据聚类标签分组数据
-                cluster_mask = self.local_data.state_labels == i
-                if np.any(cluster_mask):
-                    cluster_X = X[cluster_mask]
-                    cluster_y = y[cluster_mask]
-                    
-                    # 重新整形数据以适应LSTM输入 (batch_size, sequence_length, feature_size)
-                    cluster_X = np.expand_dims(cluster_X, axis=1)  # 添加序列维度
-                    cluster_y = np.expand_dims(cluster_y, axis=1)  # 添加序列维度
+        # 训练N个LSTM预测模型（每个状态类别一个）
+        for i in range(self.N):
+            # 找到属于当前状态类别的数据
+            state_mask = self.local_data.state_labels == i
+            if np.any(state_mask):
+                state_X = X[state_mask]
+                state_y = action_targets[state_mask]  # 使用动作标签作为目标
+                
+                # 重新整形数据以适应LSTM输入 (batch_size, sequence_length, feature_size)
+                state_X = np.expand_dims(state_X, axis=1)  # 添加序列维度
+                # 将分类标签转换为one-hot编码
+                state_y_onehot = np.eye(self.M)[state_y]  # 转换为M类的one-hot编码
+                
+                if len(state_X) > 0:
+                    # 获取对应的预测模型
+                    model = self.model_manager.prediction_models[i % len(self.model_manager.prediction_models)]
                     
                     avg_loss, final_loss = self.model_manager.train_local_model(
-                        model, (cluster_X, cluster_y), epochs=self.local_epochs, learning_rate=self.learning_rate
+                        model, (state_X, state_y_onehot), epochs=self.local_epochs, learning_rate=self.learning_rate
                     )
                     
-                    self.logger.medium(f"原型 {i} 的预测模型训练完成，平均损失: {avg_loss}, 最终损失: {final_loss}")
+                    self.logger.medium(f"状态类别 {i} 的预测模型训练完成，平均损失: {avg_loss}, 最终损失: {final_loss}")
 
-    async def perform_local_training_and_update(self, msg_data: Dict):
-        """执行本地训练并发送模型更新"""
+        # 训练1个决策模型（使用所有数据预测下一个状态）
+        if self.local_data.state_labels is not None:
+            # 准备决策模型训练数据：输入是短期行为序列，输出是下一个状态
+            if len(X) > 1:  # 需要至少2个数据点来创建序列
+                # 创建序列数据：输入是当前状态，输出是下一个状态
+                decision_X = X[:-1]  # 除最后一个外的所有数据点
+                decision_y = self.local_data.state_labels[1:]  # 从第二个开始的所有状态标签
+                
+                # 重新整形数据
+                decision_X = np.expand_dims(decision_X, axis=1)  # 添加序列维度
+                decision_y_onehot = np.eye(self.N)[decision_y]  # 转换为N类的one-hot编码
+                
+                avg_loss, final_loss = self.model_manager.train_local_model(
+                    self.model_manager.decision_model, 
+                    (decision_X, decision_y_onehot), 
+                    epochs=self.local_epochs, 
+                    learning_rate=self.learning_rate
+                )
+                
+                self.logger.medium(f"决策模型训练完成，平均损失: {avg_loss}, 最终损失: {final_loss}")
+
+    async def prepare_for_training(self, msg_data: Dict):
+        """准备训练，接收全局原型"""
         # 从消息中获取全局原型
-        if "global_prototypes" in msg_data:
-            self.global_state_prototypes = np.array(msg_data["global_prototypes"])
-            self.logger.medium(f"接收到 {len(msg_data['global_prototypes'])} 个全局原型")
+        if "global_state_prototypes" in msg_data:
+            self.global_state_prototypes = np.array(msg_data["global_state_prototypes"])
+            self.N = len(msg_data["global_state_prototypes"])
+            self.logger.medium(f"接收到 {self.N} 个全局状态原型")
         
-        # 执行本地训练
-        await self.start_local_training()
+        if "global_action_prototypes" in msg_data:
+            self.global_action_prototypes = np.array(msg_data["global_action_prototypes"])
+            self.M = len(msg_data["global_action_prototypes"])
+            self.logger.medium(f"接收到 {self.M} 个全局动作原型")
         
-        # 发送模型更新
-        await self.send_model_updates()
+        # 初始化模型管理器
+        if self.model_manager is None:
+            self.model_manager = ModelManager(self.embedding_dim, self.N)
+        
+        # 执行数据双重标注
+        self._perform_data_annotation()
+
+    def _perform_data_annotation(self):
+        """执行数据双重标注"""
+        if self.local_data is None or self.global_state_prototypes is None or self.global_action_prototypes is None:
+            self.logger.error("数据或全局原型未加载，无法进行数据标注")
+            return
+
+        # 为数据标注 state_label (根据与状态原型的相似度)
+        if self.local_data.state_vectors is not None and self.global_state_prototypes is not None:
+            # 计算每个数据点与全局状态原型的相似度
+            state_similarities = np.dot(self.local_data.state_vectors, self.global_state_prototypes.T)
+            state_labels = np.argmax(state_similarities, axis=1)
+            self.local_data.state_labels = state_labels
+
+        # 为数据标注 action_label (根据与动作原型的相似度)
+        if self.local_data.action_vectors is not None and self.global_action_prototypes is not None:
+            # 计算每个数据点与全局动作原型的相似度
+            action_similarities = np.dot(self.local_data.action_vectors, self.global_action_prototypes.T)
+            action_labels = np.argmax(action_similarities, axis=1)
+            self.local_data.action_labels = action_labels
+
+        self.logger.medium("数据双重标注完成")
 
     async def send_model_updates(self):
         """发送模型更新到服务器"""
@@ -310,7 +384,7 @@ class FederatedClusteringClient:
                 await self.connect_to_server()
             except Exception as e:
                 self.logger.error(f"客户端连接失败: {e}")
-                await self.scheduler.wait(Config.WS_RECONNECT_INTERVAL)  # 使用调度器进行等待，便于未来扩展（如指数退避）
+                await asyncio.sleep(Config.WS_RECONNECT_INTERVAL)
 
 def main():
     """主函数"""

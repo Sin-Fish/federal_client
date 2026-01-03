@@ -55,10 +55,10 @@ class DataProcessor:
                 
                 # 根据进程类型构建动作路径字符串
                 if any(keyword in process.lower() for keyword in self.browser_keywords):
-                    # 浏览器相关动作
-                    action_path = f"{process}_{action}"
+                    # 浏览器相关动作: 进程-一级窗口-操作
+                    action_path = f"{process}_{window}_{action}"
                 else:
-                    # 非浏览器动作
+                    # 非浏览器动作: 进程-操作
                     action_path = f"{process}_{action}"
                 action_path_strings.append(action_path)
         
@@ -80,18 +80,31 @@ class DataProcessor:
         
         return local_data
     
-    def cluster_local_data(self, local_data: LocalDataInfo, n_clusters: int = 5) -> LocalDataInfo:
+    def cluster_local_data(self, local_data: LocalDataInfo, n_state_clusters: int = 5, n_action_clusters: Optional[int] = None) -> LocalDataInfo:
         """对本地数据进行聚类"""
+        # 获取唯一的进程数来计算动作聚类数
+        unique_processes = set()
+        for process, _, _ in local_data.raw_data:
+            unique_processes.add(process)
+        
+        # 如果没有指定动作聚类数，则使用进程数*2
+        if n_action_clusters is None:
+            n_action_clusters = len(unique_processes) * 2
+        
         # 对状态向量进行聚类
         if local_data.state_vectors is not None:
-            kmeans_states = KMeans(n_clusters=min(n_clusters, len(local_data.state_vectors)), random_state=42)
-            state_labels = kmeans_states.fit_predict(local_data.state_vectors)
-            local_data.state_labels = state_labels
+            n_clusters = min(n_state_clusters, len(local_data.state_vectors))
+            if n_clusters > 0:
+                kmeans_states = KMeans(n_clusters=n_clusters, random_state=42)
+                state_labels = kmeans_states.fit_predict(local_data.state_vectors)
+                local_data.state_labels = state_labels
         
         # 对动作向量进行聚类
         if local_data.action_vectors is not None:
-            kmeans_actions = KMeans(n_clusters=min(n_clusters, len(local_data.action_vectors)), random_state=42)
-            action_labels = kmeans_actions.fit_predict(local_data.action_vectors)
-            local_data.action_labels = action_labels
+            n_clusters = min(n_action_clusters, len(local_data.action_vectors))
+            if n_clusters > 0:
+                kmeans_actions = KMeans(n_clusters=n_clusters, random_state=42)
+                action_labels = kmeans_actions.fit_predict(local_data.action_vectors)
+                local_data.action_labels = action_labels
         
         return local_data
