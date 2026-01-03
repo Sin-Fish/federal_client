@@ -31,7 +31,8 @@ from federal_common.protocol import (
     StatusUpdateMessage, 
     DataSubmissionMessage, 
     ClientPrototypesMessage, 
-    ModelUpdateMessage
+    ModelUpdateMessage,
+    ReadyConfirmationMessage
 )
 from config.config import Config
 from data_processor.data_processor import DataProcessor, LocalDataInfo
@@ -286,9 +287,12 @@ class FederatedClusteringClient:
                 await self.start_local_training()
             elif msg_type == "training_ready":
                 await self.prepare_for_training(msg_data)
+                # 收到training_ready后，处理完成后发送就绪确认
+                await self.send_ready_confirmation()
             elif msg_type == "start_training_request":
-                # 服务器发送开始训练的确认
-                self.logger.medium("收到服务器开始训练的确认")
+                # 服务器发送开始训练的请求
+                self.logger.medium("收到服务器开始训练请求")
+                await self.start_local_training()
             elif msg_type == "start_training_confirmed":
                 # 服务器确认开始训练请求
                 self.logger.medium("收到服务器训练开始确认")
@@ -298,6 +302,14 @@ class FederatedClusteringClient:
             self.logger.error("解析服务器消息失败")
         except Exception as e:
             self.logger.error(f"处理服务器消息时出错: {e}")
+
+    async def send_ready_confirmation(self):
+        """向服务器发送准备就绪确认"""
+        ready_msg = ReadyConfirmationMessage(
+            client_id=self.client_id
+        )
+        await self.websocket.send(ready_msg.to_json())
+        self.logger.medium("已发送准备就绪确认消息给服务器")
 
     async def perform_local_training_and_update(self, msg_data: Dict):
         """执行本地训练并更新模型，然后发送加密的模型更新"""

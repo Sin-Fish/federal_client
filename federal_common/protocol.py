@@ -171,3 +171,25 @@ class ModelUpdateMessage:
     def to_json(self) -> str:
         """转换为JSON字符串"""
         return json.dumps(self.to_dict())
+
+
+@dataclass
+class ReadyConfirmationMessage:
+    """客户端就绪确认消息"""
+    type: str = "client_ready"
+    client_id: str = ""
+    timestamp: Optional[str] = None
+    request_id: Optional[str] = None
+
+    def __post_init__(self):
+        if self.timestamp is None:
+            self.timestamp = datetime.now().isoformat()
+    
+    def to_dict(self) -> Dict[str, Any]:
+        """转换为字典格式，处理NumPy类型"""
+        raw_dict = asdict(self)
+        return convert_numpy_types(raw_dict)
+    
+    def to_json(self) -> str:
+        """转换为JSON字符串"""
+        return json.dumps(self.to_dict())
