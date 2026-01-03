@@ -16,18 +16,24 @@ from federal_common.model.base_models import PredictionLSTM, DecisionLSTM
 class ModelManager:
     """模型管理器，负责模型的创建、训练和权重管理"""
     
-    def __init__(self, embedding_dim: int, num_prototypes: int):
+    def __init__(self, embedding_dim: int, num_prototypes: int, output_dim: int = None, 
+                 prediction_hidden_dim: int = 128, decision_hidden_dim: int = 128,
+                 prediction_num_layers: int = 2, decision_num_layers: int = 1):
         self.embedding_dim = embedding_dim
         self.num_prototypes = num_prototypes
+        # 使用默认的输出维度（通常是动作原型数），除非明确指定
+        self.output_dim = output_dim if output_dim is not None else embedding_dim
         
-        # 初始化预测模型列表（每个原型一个）
+        # 初始化预测模型列表（每个原型一个），输出维度是动作原型数
         self.prediction_models = [
-            PredictionLSTM(embedding_dim, embedding_dim) 
+            PredictionLSTM(input_dim=embedding_dim, output_dim=self.output_dim, 
+                          hidden_dim=prediction_hidden_dim, num_layers=prediction_num_layers) 
             for _ in range(num_prototypes)
         ]
         
-        # 初始化决策模型
-        self.decision_model = DecisionLSTM(embedding_dim, num_prototypes)
+        # 初始化决策模型，输出维度是状态原型数，隐藏层维度可指定
+        self.decision_model = DecisionLSTM(input_dim=embedding_dim, output_dim=num_prototypes,
+                                         hidden_dim=decision_hidden_dim, num_layers=decision_num_layers)
     
     def train_local_model(self, 
                          model: nn.Module, 

@@ -490,8 +490,12 @@ class FederatedClusteringClient:
             self.M = len(msg_data["global_action_prototypes"])
             self.logger.medium(f"接收到 {self.M} 个全局动作原型")
         
-        # 初始化本地模型（N个预测模型和1个决策模型）
-        self._initialize_local_models()
+        # 从消息中获取模型参数
+        prediction_model_params = msg_data.get("prediction_model_params", {})
+        decision_model_params = msg_data.get("decision_model_params", {})
+        
+        # 初始化本地模型（N个预测模型和1个决策模型），使用服务器端的模型参数
+        self._initialize_local_models_with_server_params(prediction_model_params, decision_model_params)
         
         # 如果有全局模型权重，应用到本地模型
         if "global_prediction_weights" in msg_data and msg_data["global_prediction_weights"]:
@@ -502,6 +506,44 @@ class FederatedClusteringClient:
         
         # 执行数据双重标注
         self._perform_data_annotation()
+
+    def _initialize_local_models_with_server_params(self, prediction_params: Dict, decision_params: Dict):
+        """使用服务器端的模型参数初始化本地模型"""
+        # 从服务器参数中提取模型参数
+        pred_input_dim = prediction_params.get("input_dim", self.embedding_dim)
+        pred_output_dim = prediction_params.get("output_dim", self.M)
+        pred_hidden_dim = prediction_params.get("hidden_dim", 128)
+        pred_num_layers = prediction_params.get("num_layers", 2)
+        
+        dec_input_dim = decision_params.get("input_dim", self.embedding_dim)
+        dec_output_dim = decision_params.get("output_dim", self.N)
+        dec_hidden_dim = decision_params.get("hidden_dim", 64)  # 默认值
+        dec_num_layers = decision_params.get("num_layers", 1)   # 默认值
+        
+        self.logger.medium(f"使用服务器参数初始化本地模型：")
+        self.logger.medium(f"  预测模型 - 输入维度: {pred_input_dim}, 输出维度: {pred_output_dim}, 隐藏层维度: {pred_hidden_dim}, 层数: {pred_num_layers}")
+        self.logger.medium(f"  决策模型 - 输入维度: {dec_input_dim}, 输出维度: {dec_output_dim}, 隐藏层维度: {dec_hidden_dim}, 层数: {dec_num_layers}")
+        
+        # 重新初始化模型管理器，使用服务器端的模型参数
+        self.model_manager = ModelManager(
+            embedding_dim=pred_input_dim,
+            num_prototypes=self.N,
+            output_dim=pred_output_dim,
+            prediction_hidden_dim=pred_hidden_dim,
+            decision_hidden_dim=dec_hidden_dim,
+            prediction_num_layers=pred_num_layers,
+            decision_num_layers=dec_num_layers
+        )
+        
+        # 使用模型管理器中已创建的预测模型
+        self.prediction_models = self.model_manager.prediction_models
+        for i in range(len(self.prediction_models)):
+            self.logger.medium(f"已创建预测模型 {i+1}/{len(self.prediction_models)}")
+        
+        # 使用模型管理器中已创建的决策模型
+        self.decision_model = self.model_manager.decision_model
+        self.logger.medium("已创建决策模型")
+        self.logger.medium(f"本地模型初始化完成：{len(self.prediction_models)}个预测模型，1个决策模型")
 
     def _apply_global_weights_to_prediction_models(self, global_weights_list):
         """将全局预测模型权重应用到本地预测模型"""
@@ -523,6 +565,8 @@ class FederatedClusteringClient:
                 self.logger.medium(f"已应用全局权重到预测模型 {i+1}/{len(global_weights_list)}")
             except Exception as e:
                 self.logger.error(f"应用全局权重到预测模型 {i} 时出错: {e}")
+                # 由于维度不匹配是常见问题，这里记录详细错误信息
+                self.logger.error(f"错误详情: {str(e)}")
 
     def _apply_global_weights_to_decision_model(self, global_weights):
         """将全局决策模型权重应用到本地决策模型"""
@@ -539,6 +583,8 @@ class FederatedClusteringClient:
             self.logger.medium("已应用全局权重到决策模型")
         except Exception as e:
             self.logger.error(f"应用全局权重到决策模型时出错: {e}")
+            # 由于维度不匹配是常见问题，这里记录详细错误信息
+            self.logger.error(f"错误详情: {str(e)}")
 
     def _perform_data_annotation(self):
         """执行数据双重标注"""
