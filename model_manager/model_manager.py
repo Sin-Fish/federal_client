@@ -10,7 +10,7 @@ import torch.optim as optim
 from torch.utils.data import DataLoader, TensorDataset
 
 # 从本地副本导入模型
-from federal_client.federal_common.model.base_models import PredictionLSTM, DecisionLSTM
+from federal_common.model.base_models import PredictionLSTM, DecisionLSTM
 
 
 class ModelManager:

@@ -9,12 +9,11 @@ __all__ = [
 """
 联邦学习系统客户端通用模块包
 """
-from . import model, util, schedule
-
+from . import model, util
 __all__ = [
     'model',
-    'util',
-    'schedule'
+    'util'
+    
 ]
 """
 federal_common package

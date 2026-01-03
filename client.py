@@ -25,18 +25,18 @@ import websockets
 from websockets.exceptions import ConnectionClosedOK, ConnectionClosedError
 
 # 导入自定义模块 - 使用本地副本
-from federal_client.federal_common.protocol import (
+from federal_common.protocol import (
     RegisterMessage, 
     StatusUpdateMessage, 
     DataSubmissionMessage, 
     ClientPrototypesMessage, 
     ModelUpdateMessage
 )
-from federal_client.config import Config
-from federal_client.data_processor import DataProcessor, LocalDataInfo
-from federal_client.model_manager import ModelManager
-from federal_client.federal_common.util.logger import get_logger
-from federal_client.federal_common.model.base_models import PredictionLSTM, DecisionLSTM
+from config.config import Config
+from data_processor.data_processor import DataProcessor, LocalDataInfo
+from model_manager.model_manager import ModelManager
+from federal_common.util.logger import get_logger
+from federal_common.model.base_models import PredictionLSTM, DecisionLSTM
 
 
 class FederatedClusteringClient:
@@ -211,6 +211,9 @@ class FederatedClusteringClient:
                 await self.start_local_training()
             elif msg_type == "training_ready":
                 await self.prepare_for_training(msg_data)
+            elif msg_type == "start_training_request":
+                # 服务器发送开始训练的确认
+                self.logger.medium("收到服务器开始训练的确认")
             else:
                 self.logger.warning(f"未知消息类型: {msg_type}")
         except json.JSONDecodeError:
