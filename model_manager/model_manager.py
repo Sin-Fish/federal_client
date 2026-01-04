@@ -72,19 +72,31 @@ class ModelManager:
         
         return avg_loss, final_loss
     
-    def get_model_weights(self, model: nn.Module) -> Dict[str, torch.Tensor]:
-        """获取模型权重"""
-        return model.state_dict()
+    def get_model_weights(self, model: nn.Module) -> Dict[str, Any]:
+        """获取模型权重并转换为可序列化的格式"""
+        state_dict = model.state_dict()
+        serializable_dict = {}
+        for key, value in state_dict.items():
+            # 将张量转换为numpy数组，以便可以序列化
+            serializable_dict[key] = value.detach().cpu().numpy()
+        return serializable_dict
     
-    def set_model_weights(self, model: nn.Module, weights: Dict[str, torch.Tensor]):
-        """设置模型权重"""
-        model.load_state_dict(weights)
+    def set_model_weights(self, model: nn.Module, weights: Dict[str, Any]):
+        """设置模型权重，支持numpy数组格式的权重"""
+        # 将numpy数组转换为torch张量
+        tensor_weights = {}
+        for key, value in weights.items():
+            if isinstance(value, np.ndarray):
+                tensor_weights[key] = torch.from_numpy(value)
+            else:
+                tensor_weights[key] = value
+        model.load_state_dict(tensor_weights)
     
     def aggregate_weights(self, 
                          model: nn.Module, 
-                         local_weights: List[Dict[str, torch.Tensor]], 
-                         aggregation_weights: List[float]) -> Dict[str, torch.Tensor]:
-        """聚合多个本地权重"""
+                         local_weights: List[Dict[str, Any]], 
+                         aggregation_weights: List[float]) -> Dict[str, Any]:
+        """聚合多个本地权重，支持numpy数组格式的权重"""
         # 确保聚合权重总和为1
         total_weight = sum(aggregation_weights)
         normalized_weights = [w / total_weight for w in aggregation_weights]
@@ -92,9 +104,18 @@ class ModelManager:
         # 获取模型权重结构
         avg_weights = {}
         for key in local_weights[0].keys():
-            avg_weights[key] = torch.zeros_like(local_weights[0][key])
+            # 确保第一个权重是numpy数组
+            first_weight = local_weights[0][key]
+            if isinstance(first_weight, np.ndarray):
+                avg_weights[key] = np.zeros_like(first_weight, dtype=np.float32)
+            else:
+                # 如果不是numpy数组，转换为numpy
+                avg_weights[key] = np.zeros_like(np.array(first_weight), dtype=np.float32)
             
             for i, weight in enumerate(local_weights):
-                avg_weights[key] += normalized_weights[i] * weight[key]
+                current_weight = weight[key]
+                if not isinstance(current_weight, np.ndarray):
+                    current_weight = np.array(current_weight)
+                avg_weights[key] += normalized_weights[i] * current_weight
         
         return avg_weights

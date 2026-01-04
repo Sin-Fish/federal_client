@@ -103,8 +103,10 @@ class FederatedClusteringClient:
                     # 如果权重是numpy数组，直接添加噪声
                     noisy_weights[name] = param + np.random.normal(0, scale, param.shape)
                 elif torch.is_tensor(param):
-                    # 如果权重是torch张量，添加噪声
-                    noisy_weights[name] = param + torch.randn_like(param) * scale
+                    # 如果权重是torch张量，添加噪声后转换为numpy
+                    noisy_tensor = param + torch.randn_like(param) * scale
+                    # 转换为numpy数组以便序列化
+                    noisy_weights[name] = noisy_tensor.detach().cpu().numpy()
                 else:
                     # 对于其他类型，暂时直接返回
                     noisy_weights[name] = param
@@ -131,6 +133,7 @@ class FederatedClusteringClient:
         if isinstance(obj, np.ndarray):
             return obj.tolist()
         elif torch.is_tensor(obj):
+            # 将PyTorch张量转换为numpy数组，然后再转换为列表
             return obj.detach().cpu().numpy().tolist()
         raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
 
@@ -341,22 +344,68 @@ class FederatedClusteringClient:
             self.logger.error("WebSocket连接未初始化，无法发送模型更新")
             return
         
-        # 发送模型更新前检查连接状态，如果断开则尝试重连
-        try:
-            # 尝试发送一个ping来检查连接是否有效
-            # 这里不直接检查closed属性，而是尝试操作并捕获异常
-            await self.send_model_updates()
-        except Exception as e:
-            self.logger.warning(f"发送模型更新失败，尝试重新连接: {e}")
+        # 发送模型更新
+        await self.send_model_updates()
+
+    async def _send_single_update_with_retry(self, update_msg: ModelUpdateMessage, max_retries: int = 3) -> bool:
+        """
+        发送单个模型更新，支持重试机制
+        Args:
+            update_msg: 要发送的模型更新消息
+            max_retries: 最大重试次数
+        Returns:
+            是否成功发送
+        """
+        msg_json = update_msg.to_json()
+        msg_size = len(msg_json.encode('utf-8'))
+        self.logger.deep(f"消息大小: {msg_size / (1024*1024):.2f} MB")
+        
+        for attempt in range(max_retries + 1):
             try:
-                await self.connect_to_server()
+                # 检查WebSocket连接状态
                 if self.websocket is None:
-                    self.logger.error("重新连接失败，无法发送模型更新")
-                    return
-                # 重新连接后再次尝试发送
-                await self.send_model_updates()
-            except Exception as e2:
-                self.logger.error(f"重新连接后仍无法发送模型更新: {e2}")
+                    if attempt == 0:
+                        self.logger.warning("WebSocket连接未初始化，尝试重新连接...")
+                    else:
+                        self.logger.warning(f"第 {attempt} 次重试: 尝试重新连接...")
+                    
+                    # 使用指数退避策略
+                    if attempt > 0:
+                        backoff_time = min(2 ** attempt, 10)  # 指数退避，最多10秒
+                        self.logger.deep(f"等待 {backoff_time} 秒后重试...")
+                        await asyncio.sleep(backoff_time)
+                        
+                    await self.connect_to_server()
+                    
+                    if self.websocket is None:
+                        if attempt < max_retries:
+                            continue
+                        else:
+                            self.logger.error("所有重试均失败，无法建立连接")
+                            return False
+                
+                # 尝试发送消息
+                self.logger.deep(f"正在发送更新 (尝试 {attempt + 1}/{max_retries + 1})...")
+                await self.websocket.send(msg_json)
+                
+                # 根据prototype_id判断是哪种模型
+                if update_msg.prototype_id == -1:
+                    self.logger.medium("决策模型的差分隐私保护模型更新已发送")
+                else:
+                    self.logger.medium(f"原型 {update_msg.prototype_id} 的差分隐私保护模型更新已发送")
+                
+                # 添加小延迟，以便网络有时间处理大数据包
+                await asyncio.sleep(0.1)
+                return True
+                
+            except Exception as e:
+                self.logger.warning(f"发送更新失败 (尝试 {attempt + 1}/{max_retries + 1}): {type(e).__name__} - {e}")
+                
+                if attempt == max_retries:
+                    self.logger.error(f"达到最大重试次数，发送更新失败")
+                    return False
+        
+        return False
 
     async def send_model_updates(self):
         """发送模型更新到服务器，使用差分隐私保护"""
@@ -365,50 +414,30 @@ class FederatedClusteringClient:
             self.logger.error("模型管理器未初始化")
             return
 
-        # 检查WebSocket连接状态
-        if self.websocket is None:
-            self.logger.error("WebSocket连接未初始化")
-            return
-
         try:
             # 发送N个预测模型的更新
             self.logger.deep(f"开始发送 {len(self.model_manager.prediction_models)} 个预测模型更新")
             for i, model in enumerate(self.model_manager.prediction_models):
                 self.logger.deep(f"准备发送预测模型 {i} 的更新")
                 weights = self.model_manager.get_model_weights(model)
+                
                 # 应用差分隐私保护
                 protected_weights = self._add_differential_privacy_noise(weights, self.differential_privacy_noise_scale)
                 
-                # 发送模型更新
+                # 创建模型更新消息
                 update_msg = ModelUpdateMessage(
                     client_id=self.client_id,
                     prototype_id=i,
-                    model_weights=protected_weights,  # 直接发送添加了噪声的权重
-                    accuracy=0.85 + np.random.random() * 0.1,  # 模拟准确率
-                    loss=np.random.random() * 0.5  # 模拟损失
+                    model_weights=protected_weights,
+                    accuracy=0.85 + np.random.random() * 0.1,
+                    loss=np.random.random() * 0.5
                 )
                 
-                # 在每次发送前都检查连接状态
-                try:
-                    self.logger.deep(f"正在发送预测模型 {i} 的更新...")
-                    await self.websocket.send(update_msg.to_json())
-                    self.logger.medium(f"原型 {i} 的差分隐私保护模型更新已发送")
-                    self.logger.deep(f"预测模型 {i} 的更新已成功发送")
-                except Exception as e:
-                    self.logger.warning(f"发送模型更新失败，尝试重连: {e}")
-                    # 尝试重连
-                    await self.connect_to_server()
-                    if self.websocket is None:
-                        self.logger.error("重连失败，跳过发送此模型更新")
-                        continue
-                    # 重连后再次尝试发送
-                    try:
-                        await self.websocket.send(update_msg.to_json())
-                        self.logger.medium(f"原型 {i} 的差分隐私保护模型更新已发送")
-                        self.logger.deep(f"重连后预测模型 {i} 的更新已成功发送")
-                    except Exception as e2:
-                        self.logger.error(f"重连后仍无法发送模型更新: {e2}")
-                        continue
+                # 使用重试机制发送
+                success = await self._send_single_update_with_retry(update_msg)
+                if not success:
+                    self.logger.error(f"跳过发送预测模型 {i} 的更新")
+                    continue
 
             # 发送决策模型的更新
             self.logger.deep("准备发送决策模型更新")
@@ -417,38 +446,22 @@ class FederatedClusteringClient:
                 # 应用差分隐私保护
                 protected_weights = self._add_differential_privacy_noise(weights, self.differential_privacy_noise_scale)
                 
-                # 发送决策模型更新 (-1表示决策模型)
+                # 创建决策模型更新消息
                 update_msg = ModelUpdateMessage(
                     client_id=self.client_id,
                     prototype_id=-1,  # -1表示决策模型
-                    model_weights=protected_weights,  # 直接发送添加了噪声的权重
-                    accuracy=0.85 + np.random.random() * 0.1,  # 模拟准确率
-                    loss=np.random.random() * 0.5  # 模拟损失
+                    model_weights=protected_weights,
+                    accuracy=0.85 + np.random.random() * 0.1,
+                    loss=np.random.random() * 0.5
                 )
                 
-                # 在发送决策模型前也检查连接状态
-                try:
-                    self.logger.deep("正在发送决策模型更新...")
-                    await self.websocket.send(update_msg.to_json())
-                    self.logger.medium(f"决策模型的差分隐私保护模型更新已发送")
-                    self.logger.deep("决策模型更新已成功发送")
-                except Exception as e:
-                    self.logger.warning(f"发送决策模型更新失败，尝试重连: {e}")
-                    # 尝试重连
-                    await self.connect_to_server()
-                    if self.websocket is None:
-                        self.logger.error("重连失败，无法发送决策模型更新")
-                        return
-                    # 重连后再次尝试发送
-                    try:
-                        await self.websocket.send(update_msg.to_json())
-                        self.logger.medium(f"决策模型的差分隐私保护模型更新已发送")
-                        self.logger.deep("重连后决策模型更新已成功发送")
-                    except Exception as e2:
-                        self.logger.error(f"重连后仍无法发送决策模型更新: {e2}")
-                        
+                # 使用重试机制发送
+                success = await self._send_single_update_with_retry(update_msg)
+                if not success:
+                    self.logger.error("无法发送决策模型更新")
+
         except Exception as e:
-            self.logger.error(f"发送模型更新时出错: {e}")
+            self.logger.error(f"发送模型更新时出错: {type(e).__name__} - {e}")
             import traceback
             traceback.print_exc()
         finally:
@@ -550,6 +563,21 @@ class FederatedClusteringClient:
             self.logger.error(f"发送模型更新时出错: {e}")
             import traceback
             traceback.print_exc()
+            
+            # 再次尝试重连并发送
+            try:
+                self.logger.warning("尝试重新连接并发送模型更新...")
+                await self.connect_to_server()
+                
+                if self.websocket is None:
+                    self.logger.error("重新连接失败，无法发送模型更新")
+                    return
+                
+                # 重新连接后再次尝试发送
+                await self.send_model_updates()
+                self.logger.deep("模型更新在重连后发送完成")
+            except Exception as e2:
+                self.logger.error(f"即使重连后仍无法发送模型更新: {e2}")
 
     async def _perform_training_round(self):
         """执行训练轮次"""
