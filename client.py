@@ -288,6 +288,7 @@ class FederatedClusteringClient:
             elif msg_type == "training_ready":
                 await self.prepare_for_training(msg_data)
                 # 收到training_ready后，处理完成后发送就绪确认
+                self.logger.medium("已收到训练准备就绪消息，准备发送就绪确认")
                 await self.send_ready_confirmation()
             elif msg_type == "start_training_request":
                 # 服务器发送开始训练的请求
@@ -305,16 +306,49 @@ class FederatedClusteringClient:
 
     async def send_ready_confirmation(self):
         """向服务器发送准备就绪确认"""
-        ready_msg = ReadyConfirmationMessage(
-            client_id=self.client_id
-        )
-        await self.websocket.send(ready_msg.to_json())
-        self.logger.medium("已发送准备就绪确认消息给服务器")
+        # 检查WebSocket连接状态
+        if self.websocket is None:
+            self.logger.error("WebSocket连接未初始化，无法发送就绪确认")
+            return
+
+        try:
+            # 尝试发送一个ping来检查连接是否有效
+            # 在websockets中，可以通过检查连接状态来确认
+            ready_msg = ReadyConfirmationMessage(
+                client_id=self.client_id
+            )
+            await self.websocket.send(ready_msg.to_json())
+            self.logger.medium("已发送准备就绪确认消息给服务器")
+        except Exception as e:
+            self.logger.error(f"发送就绪确认消息失败: {e}")
+            import traceback
+            traceback.print_exc()
 
     async def perform_local_training_and_update(self, msg_data: Dict):
         """执行本地训练并更新模型，然后发送加密的模型更新"""
         await self.start_local_training()
-        await self.send_model_updates()
+        
+        # 检查WebSocket连接状态
+        if self.websocket is None:
+            self.logger.error("WebSocket连接未初始化，无法发送模型更新")
+            return
+        
+        # 发送模型更新前检查连接状态，如果断开则尝试重连
+        try:
+            # 尝试发送一个ping来检查连接是否有效
+            # 这里不直接检查closed属性，而是尝试操作并捕获异常
+            await self.send_model_updates()
+        except Exception as e:
+            self.logger.warning(f"发送模型更新失败，尝试重新连接: {e}")
+            try:
+                await self.connect_to_server()
+                if self.websocket is None:
+                    self.logger.error("重新连接失败，无法发送模型更新")
+                    return
+                # 重新连接后再次尝试发送
+                await self.send_model_updates()
+            except Exception as e2:
+                self.logger.error(f"重新连接后仍无法发送模型更新: {e2}")
 
     async def send_model_updates(self):
         """发送模型更新到服务器，使用差分隐私保护"""
@@ -322,41 +356,83 @@ class FederatedClusteringClient:
             self.logger.error("模型管理器未初始化")
             return
 
-        # 发送N个预测模型的更新
-        for i, model in enumerate(self.model_manager.prediction_models):
-            weights = self.model_manager.get_model_weights(model)
-            # 应用差分隐私保护
-            protected_weights = self._add_differential_privacy_noise(weights, self.differential_privacy_noise_scale)
-            
-            # 发送模型更新
-            update_msg = ModelUpdateMessage(
-                client_id=self.client_id,
-                prototype_id=i,
-                model_weights=protected_weights,  # 直接发送添加了噪声的权重
-                accuracy=0.85 + np.random.random() * 0.1,  # 模拟准确率
-                loss=np.random.random() * 0.5  # 模拟损失
-            )
-            
-            await self.websocket.send(update_msg.to_json())
-            self.logger.medium(f"原型 {i} 的差分隐私保护模型更新已发送")
+        # 检查WebSocket连接状态
+        if self.websocket is None:
+            self.logger.error("WebSocket连接未初始化")
+            return
 
-        # 发送决策模型的更新
-        if self.model_manager.decision_model:
-            weights = self.model_manager.get_model_weights(self.model_manager.decision_model)
-            # 应用差分隐私保护
-            protected_weights = self._add_differential_privacy_noise(weights, self.differential_privacy_noise_scale)
-            
-            # 发送决策模型更新 (-1表示决策模型)
-            update_msg = ModelUpdateMessage(
-                client_id=self.client_id,
-                prototype_id=-1,  # -1表示决策模型
-                model_weights=protected_weights,  # 直接发送添加了噪声的权重
-                accuracy=0.85 + np.random.random() * 0.1,  # 模拟准确率
-                loss=np.random.random() * 0.5  # 模拟损失
-            )
-            
-            await self.websocket.send(update_msg.to_json())
-            self.logger.medium(f"决策模型的差分隐私保护模型更新已发送")
+        try:
+            # 发送N个预测模型的更新
+            for i, model in enumerate(self.model_manager.prediction_models):
+                weights = self.model_manager.get_model_weights(model)
+                # 应用差分隐私保护
+                protected_weights = self._add_differential_privacy_noise(weights, self.differential_privacy_noise_scale)
+                
+                # 发送模型更新
+                update_msg = ModelUpdateMessage(
+                    client_id=self.client_id,
+                    prototype_id=i,
+                    model_weights=protected_weights,  # 直接发送添加了噪声的权重
+                    accuracy=0.85 + np.random.random() * 0.1,  # 模拟准确率
+                    loss=np.random.random() * 0.5  # 模拟损失
+                )
+                
+                # 在每次发送前都检查连接状态
+                try:
+                    await self.websocket.send(update_msg.to_json())
+                    self.logger.medium(f"原型 {i} 的差分隐私保护模型更新已发送")
+                except Exception as e:
+                    self.logger.warning(f"发送模型更新失败，尝试重连: {e}")
+                    # 尝试重连
+                    await self.connect_to_server()
+                    if self.websocket is None:
+                        self.logger.error("重连失败，跳过发送此模型更新")
+                        continue
+                    # 重连后再次尝试发送
+                    try:
+                        await self.websocket.send(update_msg.to_json())
+                        self.logger.medium(f"原型 {i} 的差分隐私保护模型更新已发送")
+                    except Exception as e2:
+                        self.logger.error(f"重连后仍无法发送模型更新: {e2}")
+                        continue
+
+            # 发送决策模型的更新
+            if self.model_manager.decision_model:
+                weights = self.model_manager.get_model_weights(self.model_manager.decision_model)
+                # 应用差分隐私保护
+                protected_weights = self._add_differential_privacy_noise(weights, self.differential_privacy_noise_scale)
+                
+                # 发送决策模型更新 (-1表示决策模型)
+                update_msg = ModelUpdateMessage(
+                    client_id=self.client_id,
+                    prototype_id=-1,  # -1表示决策模型
+                    model_weights=protected_weights,  # 直接发送添加了噪声的权重
+                    accuracy=0.85 + np.random.random() * 0.1,  # 模拟准确率
+                    loss=np.random.random() * 0.5  # 模拟损失
+                )
+                
+                # 在发送决策模型前也检查连接状态
+                try:
+                    await self.websocket.send(update_msg.to_json())
+                    self.logger.medium(f"决策模型的差分隐私保护模型更新已发送")
+                except Exception as e:
+                    self.logger.warning(f"发送决策模型更新失败，尝试重连: {e}")
+                    # 尝试重连
+                    await self.connect_to_server()
+                    if self.websocket is None:
+                        self.logger.error("重连失败，无法发送决策模型更新")
+                        return
+                    # 重连后再次尝试发送
+                    try:
+                        await self.websocket.send(update_msg.to_json())
+                        self.logger.medium(f"决策模型的差分隐私保护模型更新已发送")
+                    except Exception as e2:
+                        self.logger.error(f"重连后仍无法发送决策模型更新: {e2}")
+                        
+        except Exception as e:
+            self.logger.error(f"发送模型更新时出错: {e}")
+            import traceback
+            traceback.print_exc()
 
     async def send_local_prototypes(self):
         """发送本地原型数据"""
