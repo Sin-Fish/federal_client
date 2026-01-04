@@ -167,6 +167,7 @@ class FederatedClusteringClient:
 
     async def connect_to_server(self):
         """连接到服务器"""
+        self.logger.deep(f"开始连接到服务器: {self.server_uri}")
         try:
             # 设置WebSocket连接的最大消息大小，以避免"message too big"错误
             self.websocket = await websockets.connect(self.server_uri, max_size=100 * 1024 * 1024)  # 100MB
@@ -181,6 +182,7 @@ class FederatedClusteringClient:
         except Exception as e:
             self.logger.error(f"连接服务器失败: {e}")
             self.connected = False
+            self.logger.deep(f"连接服务器失败，错误详情: {e}")
 
     async def register_client(self):
         """注册客户端到服务器"""
@@ -257,15 +259,21 @@ class FederatedClusteringClient:
 
     async def receive_messages(self):
         """接收服务器消息"""
+        self.logger.deep("开始接收服务器消息循环")
         try:
             async for message in self.websocket:
+                self.logger.deep(f"接收到来自服务器的消息: {message[:100]}...")  # 只记录前100个字符
                 await self.handle_server_message(message)
+                self.logger.deep("服务器消息处理完成")
         except ConnectionClosedOK:
             self.logger.medium("WebSocket连接正常关闭")
+            self.logger.deep("WebSocket连接正常关闭")
         except ConnectionClosedError as e:
             self.logger.error(f"WebSocket连接异常关闭: {e}")
+            self.logger.deep(f"WebSocket连接异常关闭，错误详情: {e}")
         finally:
             self.connected = False
+            self.logger.deep("WebSocket连接已断开，设置connected为False")
 
     async def handle_server_message(self, message: str):
         """处理服务器消息"""
@@ -352,6 +360,7 @@ class FederatedClusteringClient:
 
     async def send_model_updates(self):
         """发送模型更新到服务器，使用差分隐私保护"""
+        self.logger.deep("开始发送模型更新")
         if self.model_manager is None:
             self.logger.error("模型管理器未初始化")
             return
@@ -363,7 +372,9 @@ class FederatedClusteringClient:
 
         try:
             # 发送N个预测模型的更新
+            self.logger.deep(f"开始发送 {len(self.model_manager.prediction_models)} 个预测模型更新")
             for i, model in enumerate(self.model_manager.prediction_models):
+                self.logger.deep(f"准备发送预测模型 {i} 的更新")
                 weights = self.model_manager.get_model_weights(model)
                 # 应用差分隐私保护
                 protected_weights = self._add_differential_privacy_noise(weights, self.differential_privacy_noise_scale)
@@ -379,8 +390,10 @@ class FederatedClusteringClient:
                 
                 # 在每次发送前都检查连接状态
                 try:
+                    self.logger.deep(f"正在发送预测模型 {i} 的更新...")
                     await self.websocket.send(update_msg.to_json())
                     self.logger.medium(f"原型 {i} 的差分隐私保护模型更新已发送")
+                    self.logger.deep(f"预测模型 {i} 的更新已成功发送")
                 except Exception as e:
                     self.logger.warning(f"发送模型更新失败，尝试重连: {e}")
                     # 尝试重连
@@ -392,11 +405,13 @@ class FederatedClusteringClient:
                     try:
                         await self.websocket.send(update_msg.to_json())
                         self.logger.medium(f"原型 {i} 的差分隐私保护模型更新已发送")
+                        self.logger.deep(f"重连后预测模型 {i} 的更新已成功发送")
                     except Exception as e2:
                         self.logger.error(f"重连后仍无法发送模型更新: {e2}")
                         continue
 
             # 发送决策模型的更新
+            self.logger.deep("准备发送决策模型更新")
             if self.model_manager.decision_model:
                 weights = self.model_manager.get_model_weights(self.model_manager.decision_model)
                 # 应用差分隐私保护
@@ -413,8 +428,10 @@ class FederatedClusteringClient:
                 
                 # 在发送决策模型前也检查连接状态
                 try:
+                    self.logger.deep("正在发送决策模型更新...")
                     await self.websocket.send(update_msg.to_json())
                     self.logger.medium(f"决策模型的差分隐私保护模型更新已发送")
+                    self.logger.deep("决策模型更新已成功发送")
                 except Exception as e:
                     self.logger.warning(f"发送决策模型更新失败，尝试重连: {e}")
                     # 尝试重连
@@ -426,6 +443,7 @@ class FederatedClusteringClient:
                     try:
                         await self.websocket.send(update_msg.to_json())
                         self.logger.medium(f"决策模型的差分隐私保护模型更新已发送")
+                        self.logger.deep("重连后决策模型更新已成功发送")
                     except Exception as e2:
                         self.logger.error(f"重连后仍无法发送决策模型更新: {e2}")
                         
@@ -433,6 +451,8 @@ class FederatedClusteringClient:
             self.logger.error(f"发送模型更新时出错: {e}")
             import traceback
             traceback.print_exc()
+        finally:
+            self.logger.deep("完成模型更新发送流程")
 
     async def send_local_prototypes(self):
         """发送本地原型数据"""
