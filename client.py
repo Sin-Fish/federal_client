@@ -530,6 +530,26 @@ class FederatedClusteringClient:
             progress=100.0
         )
         await self.websocket.send(status_msg.to_json())
+        
+        # 训练完成后，发送模型更新
+        self.logger.deep("训练完成，准备发送模型更新")
+        try:
+            # 检查WebSocket连接状态，如果断开则尝试重连
+            if self.websocket is None:
+                self.logger.warning("WebSocket连接已断开，尝试重新连接...")
+                await self.connect_to_server()
+                
+                if self.websocket is None:
+                    self.logger.error("重新连接失败，无法发送模型更新")
+                    return
+            
+            # 发送模型更新
+            await self.send_model_updates()
+            self.logger.deep("模型更新发送完成")
+        except Exception as e:
+            self.logger.error(f"发送模型更新时出错: {e}")
+            import traceback
+            traceback.print_exc()
 
     async def _perform_training_round(self):
         """执行训练轮次"""
